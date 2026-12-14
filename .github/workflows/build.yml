@@ -1,0 +1,69 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Configure Windows
+        if: runner.os == 'Windows'
+        run: cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+      - name: Configure Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libx11-dev xvfb xauth
+          xvfb-run -a cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DFEATHERGUI_SHARED=ON
+      - name: Configure universal Mac
+        if: runner.os == 'macOS'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DFEATHERGUI_SHARED=ON
+      - run: cmake --build build --parallel 3
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
+      - if: runner.os != 'Linux'
+        run: ctest --test-dir build --output-on-failure
+      - name: Package universal Mac
+        if: runner.os == 'macOS' && github.event_name == 'push'
+        run: |
+          cmake --install build --prefix package
+          cp LICENSE package/
+          lipo -verify_arch arm64 x86_64 package/bin/widget_factory
+          codesign --force --sign - package/bin/widget_factory
+          codesign --force --sign - package/lib/libfeathergui.dylib
+          tar -czf FeatherGUI-macOS-universal.tar.gz -C package bin lib include LICENSE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'macOS' && github.event_name == 'push'
+        with:
+          name: macOS
+          path: FeatherGUI-macOS-universal.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  embedded:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Link all widget types for ATmega328P
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-avr avr-libc
+          bash tests/avr.sh

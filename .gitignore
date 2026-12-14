@@ -1,0 +1,14 @@
+/build*/
+/.cache/
+/dist/
+*.o
+*.a
+*.dll
+*.exe
+*.elf
+*.so
+*.class
+*.apk
+*.jks
+*.keystore
+.DS_Store
