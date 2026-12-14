@@ -43,7 +43,7 @@ jobs:
         run: |
           cmake --install build --prefix package
           cp LICENSE package/
-          lipo -verify_arch arm64 x86_64 package/bin/widget_factory
+          lipo package/bin/widget_factory -verify_arch arm64 x86_64
           codesign --force --sign - package/bin/widget_factory
           codesign --force --sign - package/lib/libfeathergui.dylib
           tar -czf FeatherGUI-macOS-universal.tar.gz -C package bin lib include LICENSE
