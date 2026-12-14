@@ -86,6 +86,70 @@ void screen_key (FGKey key)
   or `fg_damage` for a particular canvas rectangle. Callbacks must not
   mutate the canvas while it is painting.
 
+## Drawing accelerators
+
+**Only `putpixel` is required.** Install a rectangle fill after `fg_init`
+if your driver has one. This alone accelerates the normal `fg_render` path,
+including background clears. For dedicated line and erase hardware,
+use `fg_render_ex` **instead of** `fg_render` for that frame:
+
+```c
+void putpixel (void* data, int x, int y, FGColor color);
+void fill_rect (void* data, int x, int y, int width, int height, FGColor color);
+void draw_line (void* data, int x0, int y0, int x1, int y1, FGColor color);
+void erase_rect (void* data, int x, int y, int width, int height, FGColor background);
+
+/* Once during initialization, before creating your widgets. */
+fg_init(&gui, controls, FG_COUNT(controls), 320, 240, putpixel, display);
+gui.fill = fill_rect;
+
+/* After an input or state change. Either optional argument can be null. */
+unsigned count = fg_render_ex(&gui, draw_line, erase_rect);
+```
+
+All callbacks receive the same user data and opaque `0xAARRGGBB` colors.
+Coordinates are already clipped to the dirty area and any enclosing viewport.
+The callbacks run in paint order. They must not change GUI state. If your
+device queues writes, keep their order and make them visible to any
+`readpixel` operation before blending. Flush the device after the batch,
+not per pixel. No callbacks run when nothing changed.
+
+| What the renderer needs | First choice | Fallback |
+| --- | --- | --- |
+| Restore a dirty canvas region | `erase_rect` | Normal solid-area rules below |
+| A solid rectangle wider and taller than one pixel | `gui.fill` | Lines along the longer axis, then individual pixels |
+| Horizontal or vertical stroke, including adjacent glyph or icon pixels | `draw_line` | One thin fill, then individual pixels |
+| An isolated pixel or a sampled image pixel | `putpixel` | Required |
+
+Erase takes a rectangle, **not an instruction to clear the whole screen**.
+It is skipped when an opaque control already covers the dirty area. If your
+hardware can only clear the entire display, use that command only for a
+full-canvas erase and fill smaller regions normally, or pass `NULL` for erase.
+The width and height in a fill or erase are positive pixel counts.
+
+Lines are one pixel thick, axis-aligned and run left to right or top to bottom,
+**including both endpoints**. For a pen-based driver the adapter can be as
+small as this (assuming zero means opaque and the driver includes the endpoint):
+
+```c
+static void draw_line (void* device, int x0, int y0, int x1, int y1, FGColor color)
+{
+    /* Select the same opaque color that putpixel and fill would use. */
+    setpen(device, (color >> 16) & 255, (color >> 8) & 255, color & 255, 0, 1);
+    moveto(device, x0, y0);
+    lineto(device, x1, y1);
+}
+```
+
+If the native line omits the endpoint, pass `x1 + 1` for a horizontal
+line **or** `y1 + 1` for a vertical one. Cache the pen in the driver if
+selecting it is expensive. Stateless backends can issue a single command
+using the endpoints and color without ever maintaining a pen.
+
+The line and erase callbacks are not stored. `fg_render(&gui)` is shorthand
+for `fg_render_ex(&gui, NULL, NULL)`. Both return the number of consumed
+regions. The canvas, widget and v1.0 binary layouts are unchanged.
+
 ## Text selection API
 
 Entry and textbox offsets are zero-based ASCII byte offsets. The end

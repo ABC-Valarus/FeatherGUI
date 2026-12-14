@@ -33,10 +33,29 @@ Use `-DFEATHERGUI_SHARED=OFF` if you don't need a shared library.
 
 The native tests use a hidden window or off-screen target. To include
 X11 presentation tests on a headless Linux machine, run **both** configure
-and CTest under `xvfb-run -a`. Run `build/test_factory --bench` to time
-4,000 forced full redraws without display transfers. This is a stress test,
-not the normal event-driven workload. Use `build/test_factory --snapshot demo.ppm`
+and CTest under `xvfb-run -a`. Use `build/test_factory --snapshot demo.ppm`
 and `build/test_psp --snapshot psp.ppm` to export the rendered layouts.
+
+### Drawing benchmark
+
+Run `build/test_factory --bench` in a Release build. Each row uses the same
+580 × 428 layout and built-in font. The test counts driver callbacks on a
+separate frame, then times 1,000 full redraws into memory without counting,
+window presentation or display transfers.
+
+| Callbacks available besides putpixel | Drawing calls per frame | Example time per frame |
+| --- | ---: | ---: |
+| None | 392,031 | 875 µs |
+| Line | 20,428 | 134 µs |
+| Fill | 19,037 | 128 µs |
+| Line, fill and erase | 19,037 | 131 µs |
+
+These are medians of three local Windows x64 runs with MinGW GCC 15.2.
+This compares **backend choices**, not versions. The v1.0 desktop factory
+already supplied a fast fill. On this memory-backed display, fill alone
+was as effective as separate hooks. On a device with different setup or
+transfer costs, measure the options and supply only the ones that help.
+In normal use only dirty regions are redrawn. Idle frames issue zero calls.
 
 ## PSP
 

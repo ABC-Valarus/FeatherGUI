@@ -7,7 +7,11 @@
 [![Support FeatherGUI](https://img.shields.io/badge/Ko--fi-Support_FeatherGUI-ff5e5b)](https://ko-fi.com/gameeditor2)
 
 FeatherGUI is a tiny retained-mode GUI for C99. Build your controls once, feed
-them input, then draw only what changed. The core asks for **one pixel callback**.
+them input, then draw only what changed. **`putpixel` is the minimum, not the
+only way to draw.** Give FeatherGUI your fast line, rectangle fill or background
+erase functions and it uses them directly. Leave any out and it builds the
+missing operations from what you supply.
+
 No heap, GPU, OS, floating point, font files or full-screen buffer required.
 
 [**Download the Widget Factory**](https://github.com/ABC-Valarus/FeatherGUI/releases/latest) ·
@@ -18,18 +22,37 @@ No heap, GPU, OS, floating point, font files or full-screen buffer required.
 
 ### Make every pixel count
 
+- **Clear a 320 × 240 region:** 76,800 pixel calls, 240 horizontal lines, or **one** native fill or erase. The same code works on a write-only LCD and a GPU-backed surface.
+- **Full Widget Factory redraw:** 392,031 drawing calls with pixels alone, 20,428 with lines, or **19,037 with fills**. [Run the benchmark](docs/build.md#drawing-benchmark) on your hardware.
 - **At rest: zero pixel writes.** There is no background redraw loop in the library.
 - **Move a progress bar from 0% to 1%: ten pixels.** That is the measured write count for the 102 × 12 bar in [the redraw test](tests/core.c). The same test moves a slider one pixel and checks that only a 13 × 20 strip is dirty.
 - **Know the cost up front.** On 64-bit Windows and Linux, a control takes 32 bytes. A canvas with eight dirty rectangles takes 152 bytes. You provide the storage.
 - **Keep your own loop.** Feed it touches, a mouse, a keyboard, a controller or a few physical buttons. Tab and directional focus scroll the next control into view.
 - **Update an image by the column.** The demo's waveform is just a packed RGBA image. A moving playhead changes only the columns it crosses.
 
+### Use the fastest operations your display has
+
+```c
+/* Only putpixel is required for drawing. */
+fg_init(&gui, widgets, FG_COUNT(widgets), 320, 240, putpixel, display);
+
+/* Optional: install a fast rectangle fill once after initialization. */
+gui.fill = fill_rect;
+
+/* After input, render with optional line and erase callbacks. */
+fg_render_ex(&gui, draw_line, erase_rect);
+```
+
+Use plain `fg_render(&gui)` for pixels alone or pixels plus fill. All drawings
+are clipped before reaching the driver. [Callback signatures, fallbacks and
+an example for setpen/moveto/lineto backends](docs/embedding.md#drawing-accelerators).
+
 ### How small can you go?
 
 **Smallest compile-checked target: an 8-bit ATmega328P, 16 MHz, 2 KiB RAM,
 32 KiB flash** — the [Arduino Uno R3](https://store.arduino.cc/products/arduino-uno-rev3) hardware budget.
 The [framebuffer-free example](tests/avr.c) links all 15 widget types using
-**26,930 bytes of flash and 646 bytes of static RAM** with AVR GCC 7.3.0.
+**27,220 bytes of flash and 646 bytes of static RAM** with AVR GCC 7.3.0.
 That includes a 16-slot array, sample data and stub input/output. Leave room
 for your stack, display driver, application and bootloader.
 

@@ -7,7 +7,7 @@
 #include <pspctrl.h>
 #include <pspge.h>
 
-PSP_MODULE_INFO("FeatherGUI Widget Factory", 0, 1, 0);
+PSP_MODULE_INFO("FeatherGUI Widget Factory", 0, 1, 1);
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
 #endif
 

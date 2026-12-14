@@ -30,6 +30,69 @@ static int snapshot (const char* path)
     return fclose(file) || failed;
 }
 
+/* Count callbacks in one separate, untimed frame. The timing loop uses
+ * the uninstrumented host, not these wrappers. */
+static unsigned calls;
+static FGPixel hostPixel;
+static FGFill hostFill;
+
+static void count_pixel (void* data, int x, int y, FGColor color)
+{
+    ++calls;
+    hostPixel(data, x, y, color);
+}
+
+static void count_fill (void* data, int x, int y, int width, int height, FGColor color)
+{
+    ++calls;
+    hostFill(data, x, y, width, height, color);
+}
+
+static void draw_line (void* data, int x0, int y0, int x1, int y1, FGColor color)
+{
+    FGHost* target = data;
+    int stride = target->canvas->bounds.w;
+    FGColor* first = target->pixels + y0 * stride + x0;
+    if(y0 == y1)
+    {
+        for(int offset = 0; offset <= x1 - x0; ++offset)
+            first[offset] = color;
+    }
+    else
+    {
+        for(int offset = 0; offset <= y1 - y0; ++offset)
+            first[offset * stride] = color;
+    }
+}
+
+static void count_line (void* data, int x0, int y0, int x1, int y1, FGColor color)
+{
+    ++calls;
+    draw_line(data, x0, y0, x1, y1, color);
+}
+
+static void benchmark (const char* label, FGLine line, FGFill fill, FGFill erase)
+{
+    calls = 0;
+    gui.putpixel = count_pixel;
+    gui.fill = fill ? count_fill : NULL;
+    fg_damage(&gui, gui.bounds);
+    fg_render_ex(&gui, line ? count_line : NULL, erase ? count_fill : NULL);
+
+    /* Force full composition for a reproducible upper-workload comparison. */
+    gui.putpixel = hostPixel;
+    gui.fill = fill;
+    const int frames = 1000;
+    clock_t start = clock();
+    for(int frame = 0; frame < frames; ++frame)
+    {
+        fg_damage(&gui, gui.bounds);
+        fg_render_ex(&gui, line, erase);
+    }
+    printf("%-18s %u calls/frame, %.2f microseconds/frame\n", label, calls,
+           (double)(clock() - start) * 1000000 / CLOCKS_PER_SEC / frames);
+}
+
 int main (int argc, char** argv)
 {
     REQUIRE(fg_application() != NULL);
@@ -42,16 +105,12 @@ int main (int argc, char** argv)
 
     if(argc == 2 && !strcmp(argv[1], "--bench"))
     {
-        /* Force full composition for a reproducible upper-workload comparison. */
-        const int frames = 4000;
-        clock_t start = clock();
-        for(int frame = 0; frame < frames; ++frame)
-        {
-            fg_damage(&gui, gui.bounds);
-            fg_render(&gui);
-        }
-        printf("%d full factory renders: %.2f microseconds/frame\n", frames,
-               (double)(clock() - start) * 1000000 / CLOCKS_PER_SEC / frames);
+        hostPixel = gui.putpixel;
+        hostFill = gui.fill;
+        benchmark("putpixel", NULL, NULL, NULL);
+        benchmark("+ line", draw_line, NULL, NULL);
+        benchmark("+ fill", NULL, hostFill, NULL);
+        benchmark("+ line/fill/erase", draw_line, hostFill, hostFill);
         return 0;
     }
 

@@ -21,9 +21,42 @@ typedef struct GUIPaint
 {
     FGCanvas* gui;
     FGRect clip;
+    FGLine line;
 } GUIPaint;
 
-/* Every drawing operation, including accelerated fills, shares this clip. */
+/* Use one native operation for a clipped solid area whenever possible.
+ * With lines alone, span the longer axis to minimize driver calls. */
+static void gui_solid (GUIPaint* paint, int x, int y, int width, int height, FGColor color)
+{
+    FGCanvas* gui = paint->gui;
+    void* data = gui->userdata;
+    FGLine line = paint->line;
+    if(width == 1 && height == 1)
+        gui->putpixel(data, x, y, color);
+    else if(gui->fill && (!line || (width > 1 && height > 1)))
+        gui->fill(data, x, y, width, height, color);
+    else if(line)
+    {
+        if(width >= height)
+        {
+            for(int row = y; row < y + height; ++row)
+                line(data, x, row, x + width - 1, row, color);
+        }
+        else
+        {
+            for(int column = x; column < x + width; ++column)
+                line(data, column, y, column, y + height - 1, color);
+        }
+    }
+    else
+    {
+        for(int row = y; row < y + height; ++row)
+            for(int column = x; column < x + width; ++column)
+                gui->putpixel(data, column, row, color);
+    }
+}
+
+/* Clip against both the widget and the dirty region before dispatch. */
 static inline void gui_fill (GUIPaint* paint, int x, int y, int width, int height, FGColor color)
 {
     FGRect clip = paint->clip;
@@ -35,15 +68,7 @@ static inline void gui_fill (GUIPaint* paint, int x, int y, int width, int heigh
     if(left >= right || top >= bottom)
         return;
 
-    FGCanvas* gui = paint->gui;
-    if(gui->fill && (right - left > 1 || bottom - top > 1))
-        gui->fill(gui->userdata, left, top, right - left, bottom - top, color);
-    else
-    {
-        for(int row = top; row < bottom; ++row)
-            for(int column = left; column < right; ++column)
-                gui->putpixel(gui->userdata, column, row, color);
-    }
+    gui_solid(paint, left, top, right - left, bottom - top, color);
 }
 
 static void gui_border (GUIPaint* paint, FGRect box, FGColor color)
@@ -88,20 +113,47 @@ int fg_width (const char* text)
     return text ? gui_width(text, UINT16_MAX) : 0;
 }
 
-/* Process only set bits. The caller clips the rows and columns once per glyph. */
-static inline void gui_mask (FGCanvas* gui, unsigned mask, int left, int row, FGColor color)
+/* The caller clips each glyph once. Collapse adjacent ink into a single
+ * line or fill, without touching transparent gaps or storing a run list. */
+static inline void gui_mask (GUIPaint* paint, unsigned mask, int left, int row, FGColor color)
 {
+    FGCanvas* gui = paint->gui;
     while(mask)
     {
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(__AVR__)
         int column = __builtin_ctz(mask);
-        gui->putpixel(gui->userdata, left + column, row, color);
-        mask &= mask - 1;
+        unsigned bits = mask >> column;
+        if((bits & 2u) && (paint->line || gui->fill))
+        {
+            /* Masks have at most eleven bits, so the complement is nonzero. */
+            int width = __builtin_ctz(~bits);
+            gui_solid(paint, left + column, row, width, 1, color);
+            mask &= ~(((1u << width) - 1u) << column);
+        }
+        else
+        {
+            gui->putpixel(gui->userdata, left + column, row, color);
+            mask &= mask - 1;
+        }
 #else
-        if(mask & 1)
-            gui->putpixel(gui->userdata, left, row, color);
-        ++left;
-        mask >>= 1;
+        if((mask & 3u) == 3u && (paint->line || gui->fill))
+        {
+            int start = left;
+            do
+            {
+                ++left;
+                mask >>= 1;
+            }
+            while(mask & 1);
+            gui_solid(paint, start, row, left - start, 1, color);
+        }
+        else
+        {
+            if(mask & 1)
+                gui->putpixel(gui->userdata, left, row, color);
+            ++left;
+            mask >>= 1;
+        }
 #endif
     }
 }
@@ -141,7 +193,7 @@ static void gui_text_run (GUIPaint* paint, const char* text, const char* stop, i
             unsigned mask = (1u << gui_min(8, right - x)) - 1u;
             mask &= ~((1u << gui_max(0, paint->clip.x - x)) - 1u);
             for(int row = begin; row < end; ++row)
-                gui_mask(paint->gui, GUI_BYTE(glyph->rows + row) & mask, x, top + 3 + row, color);
+                gui_mask(paint, GUI_BYTE(glyph->rows + row) & mask, x, top + 3 + row, color);
         }
 #endif
         x += advance;
@@ -160,7 +212,7 @@ static void gui_symbol (GUIPaint* paint, int icon, int x, int y, FGColor color)
     int bottom = gui_min(11, paint->clip.y + paint->clip.h - y);
     unsigned mask = ((1u << right) - 1u) & ~((1u << left) - 1u);
     for(int row = gui_max(0, paint->clip.y - y); row < bottom; ++row)
-        gui_mask(paint->gui, GUI_WORD(&gui_icons[icon][row]) & mask, x, y + row, color);
+        gui_mask(paint, GUI_WORD(&gui_icons[icon][row]) & mask, x, y + row, color);
 }
 
 /* A one-pixel bevel and three grip marks match the compact slider sketch. */
@@ -461,7 +513,7 @@ static void gui_draw (GUIPaint* paint, FGControl* control)
 
 /* Recompose in insertion order. An opaque covering control lets us omit
  * every layer beneath it, including the canvas erase. */
-unsigned fg_render (FGCanvas* gui)
+unsigned fg_render_ex (FGCanvas* gui, FGLine line, FGFill erase)
 {
     unsigned pending = gui->pending;
     if(!pending)
@@ -469,6 +521,7 @@ unsigned fg_render (FGCanvas* gui)
 
     GUIPaint paint;
     paint.gui = gui;
+    paint.line = line;
 
     for(unsigned region = 0; region < pending; ++region)
     {
@@ -486,8 +539,12 @@ unsigned fg_render (FGCanvas* gui)
         }
         if(start < 0)
         {
-            paint.clip = dirty;
-            gui_fill(&paint, dirty.x, dirty.y, dirty.w, dirty.h, gui->background);
+            /* The queue already clips to the canvas. Never clear a whole
+             * framebuffer when only a smaller region is being recomposed. */
+            if(erase)
+                erase(gui->userdata, dirty.x, dirty.y, dirty.w, dirty.h, gui->background);
+            else
+                gui_solid(&paint, dirty.x, dirty.y, dirty.w, dirty.h, gui->background);
             start = 0;
         }
 
@@ -506,4 +563,10 @@ unsigned fg_render (FGCanvas* gui)
     }
     gui->pending = 0;
     return pending;
+}
+
+/* Keep the original entry point and the canvas layout binary-compatible. */
+unsigned fg_render (FGCanvas* gui)
+{
+    return fg_render_ex(gui, NULL, NULL);
 }

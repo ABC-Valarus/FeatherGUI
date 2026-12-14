@@ -12,6 +12,7 @@ static FGCanvas gui;
 static FGControl controls[48];
 static FGColor pixels[HEIGHT][WIDTH], actual[HEIGHT][WIDTH];
 static unsigned writes, iteration, seed = 411;
+static unsigned lines, fills, erases, singles;
 static const char* const rows[] = { "One", "Two", "Three", "Four", "Five", "Six", "Seven" };
 
 static void check (int pass, const char* expression, int line)
@@ -28,6 +29,7 @@ static void pixel (void* data, int x, int y, FGColor color)
     (void)data;
     CHECK(x >= 0 && x < WIDTH && y >= 0 && y < HEIGHT);
     pixels[y][x] = color;
+    ++singles;
     ++writes;
 }
 
@@ -38,9 +40,8 @@ static FGColor readback (void* data, int x, int y)
     return pixels[y][x];
 }
 
-static void fill (void* data, int x, int y, int width, int height, FGColor color)
+static void solid (int x, int y, int width, int height, FGColor color)
 {
-    (void)data;
     CHECK(width > 0 && height > 0 && x >= 0 && y >= 0 && x + width <= WIDTH && y + height <= HEIGHT);
     for(int row = y; row < y + height; ++row)
         for(int column = x; column < x + width; ++column)
@@ -48,17 +49,100 @@ static void fill (void* data, int x, int y, int width, int height, FGColor color
     writes += width * height;
 }
 
+static void fill (void* data, int x, int y, int width, int height, FGColor color)
+{
+    CHECK(data == gui.userdata);
+    ++fills;
+    solid(x, y, width, height, color);
+}
+
+static void line (void* data, int x0, int y0, int x1, int y1, FGColor color)
+{
+    CHECK(data == gui.userdata);
+    CHECK((x0 == x1 && y1 > y0) || (y0 == y1 && x1 > x0));
+    ++lines;
+    solid(x0, y0, x1 - x0 + 1, y1 - y0 + 1, color);
+}
+
+static void erase (void* data, int x, int y, int width, int height, FGColor color)
+{
+    CHECK(data == gui.userdata && color == gui.background);
+    ++erases;
+    solid(x, y, width, height, color);
+}
+
 static void init (void)
 {
-    CHECK(fg_init(&gui, controls, FG_COUNT(controls), WIDTH, HEIGHT, pixel, NULL));
+    CHECK(fg_init(&gui, controls, FG_COUNT(controls), WIDTH, HEIGHT, pixel, &gui));
     gui.readpixel = readback;
+}
+
+/* All eight callback combinations must cover exactly the same dirty pixels. */
+static void test_primitives (void)
+{
+    for(unsigned mode = 0; mode < 8; ++mode)
+    {
+        init();
+        FGLine draw = mode & 1 ? line : NULL;
+        gui.fill = mode & 2 ? fill : NULL;
+        FGFill clear = mode & 4 ? erase : NULL;
+        gui.background = 0xFF123456UL;
+        CHECK(fg_render_ex(&gui, draw, clear) == 1);
+        memset(pixels, 0, sizeof(pixels));
+        writes = lines = fills = erases = singles = 0;
+        fg_damage(&gui, BOX(-10, HEIGHT - 9, 110, 30));
+        CHECK(fg_render_ex(&gui, draw, clear) == 1 && writes == 900);
+        CHECK(fg_render_ex(&gui, draw, clear) == 0 && writes == 900);
+        CHECK(erases == (clear ? 1u : 0u));
+        CHECK(fills == (!clear && gui.fill ? 1u : 0u));
+        CHECK(lines == (!clear && !gui.fill && draw ? 9u : 0u));
+        CHECK(singles == (!mode ? 900u : 0u));
+        for(int row = 0; row < HEIGHT; ++row)
+            for(int col = 0; col < WIDTH; ++col)
+                CHECK(pixels[row][col] == (row >= HEIGHT - 9 && col < 100 ? gui.background : 0));
+    }
+
+    /* A tall clear uses the short axis for the loop. Optional callbacks
+     * must never persist into the next call through the old API. */
+    gui.fill = NULL;
+    writes = lines = fills = erases = singles = 0;
+    fg_damage(&gui, BOX(5, 6, 3, 110));
+    CHECK(fg_render_ex(&gui, line, NULL) == 1 && lines == 3 && writes == 330);
+    fg_damage(&gui, BOX(5, 6, 3, 110));
+    CHECK(fg_render(&gui) == 1 && singles == 330 && lines == 3);
+
+    /* With all hooks supplied, prefer lines for rules and contiguous icon
+     * ink. Clip a nine-pixel minus to four pixels, then to a single dot. */
+    gui.fill = fill;
+    CHECK(fg_icon(&gui, FG_ICON_MINUS, 0, BOX(10, 10, 11, 11)));
+    fg_render(&gui);
+    writes = lines = fills = erases = singles = 0;
+    fg_damage(&gui, BOX(13, 15, 4, 1));
+    fg_render_ex(&gui, line, erase);
+    CHECK(erases == 1 && lines == 1 && !fills && !singles && writes == 8);
+    fg_damage(&gui, BOX(12, 15, 1, 1));
+    fg_render_ex(&gui, line, erase);
+    CHECK(erases == 2 && lines == 1 && !fills && singles == 1 && writes == 10);
+
+    /* A fully covering progress bar skips erase, even for a one-column update. */
+    FGControl* bar = fg_add(&gui, FG_PROGRESS, NULL, BOX(4, 30, 102, 12));
+    CHECK(bar);
+    writes = lines = fills = erases = singles = 0;
+    fg_render_ex(&gui, line, erase);
+    CHECK(!erases && lines == 4 && fills == 1 && !singles);
+    CHECK(fg_set(&gui, bar, 1));
+    writes = lines = 0;
+    fg_render_ex(&gui, line, erase);
+    CHECK(!erases && lines == 1 && writes == 10);
+    writes = 0;
 }
 
 /* Repaint a clean target with putpixel alone after every incremental frame. */
 static void compare (void)
 {
-    gui.fill = fill;
-    fg_render(&gui);
+    /* Rotate through every independent acceleration path during the stress test. */
+    gui.fill = iteration & 1 ? NULL : fill;
+    fg_render_ex(&gui, iteration & 2 ? line : NULL, iteration & 4 ? erase : NULL);
     memcpy(actual, pixels, sizeof(actual));
     memset(pixels, 0, sizeof(pixels));
     gui.fill = NULL;
@@ -359,6 +443,7 @@ static void test_interactions (FGColor ring)
 int main (void)
 {
     test_storage();
+    test_primitives();
     test_damage();
     test_edits();
     test_selection();

@@ -45,6 +45,9 @@ static inline FGRect fg_rect (int x, int y, int width, int height)
 /* Opaque 0xAARRGGBB output. Only putpixel is required. */
 typedef uint32_t FGColor;
 typedef void (*FGPixel) (void* data, int x, int y, FGColor color);
+/* Optional one-pixel horizontal or vertical line. Both endpoints are included. */
+typedef void (*FGLine) (void* data, int x0, int y0, int x1, int y1, FGColor color);
+/* Both fill and erase receive a clipped origin and positive pixel counts. */
 typedef void (*FGFill) (void* data, int x, int y, int width, int height, FGColor color);
 typedef FGColor (*FGRead) (void* data, int x, int y);
 
@@ -150,6 +153,9 @@ FG_API void fg_scroll (FGCanvas* gui, FGControl* view, int left, int top);
 FG_API void fg_damage (FGCanvas* gui, FGRect rect);
 FG_API void fg_refresh (FGCanvas* gui, FGControl* control);
 FG_API unsigned fg_render (FGCanvas* gui);
+/* Optional per-render accelerators. Null callbacks fall back to canvas->fill
+ * or putpixel. Erase restores only uncovered dirty regions to background. */
+FG_API unsigned fg_render_ex (FGCanvas* gui, FGLine line, FGFill erase);
 FG_API int fg_width (const char* text);
 
 /* Half-open byte offsets. The caret may precede the anchor. */

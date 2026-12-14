@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(FeatherGUI VERSION 1.0.0 LANGUAGES C)
+project(FeatherGUI VERSION 1.1.0 LANGUAGES C)
 
 option(FEATHERGUI_FACTORY "Build the native Widget Factory" ${PROJECT_IS_TOP_LEVEL})
 option(FEATHERGUI_SHARED "Also build a shared library" ${WIN32})
